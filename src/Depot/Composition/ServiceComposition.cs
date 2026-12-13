@@ -55,7 +55,7 @@ internal sealed class ServiceComposition
 		SupplierItems = new SupplierItemService(repositories.SupplierItems, repositories.Suppliers, repositories.Items, audit);
 		PurchaseOrders = new PurchaseOrderService(repositories.PurchaseOrders, repositories.Suppliers, repositories.Items, audit, Authorization, Notifications, ApprovalPolicies);
 		PurchaseOrderApprovals = new PurchaseOrderApprovalService(repositories.PurchaseOrders, repositories.Audit, PurchaseOrders, Authorization, new AuditJsonSanitizer());
-		ProcurementSourcing = new ProcurementSourcingService(database.TransactionRunner, repositories.ProcurementSourcing, repositories.Suppliers, repositories.Items, repositories.Audit, audit, Authorization, ApprovalPolicies, PurchaseOrders);
+		ProcurementSourcing = new ProcurementSourcingService(database.TransactionRunner, repositories.ProcurementSourcing, repositories.Suppliers, repositories.Items, repositories.Audit, audit, Authorization, ApprovalPolicies, PurchaseOrders, repositories.FinanceInventoryAccounting);
 		Replenishment = new ReplenishmentService(database.TransactionRunner, repositories.Replenishment, repositories.Items, repositories.Warehouses, repositories.Suppliers, ProcurementSourcing, repositories.Audit, audit, Authorization);
 		PurchaseOrderHistory = new PurchaseOrderHistoryService(repositories.Audit, Authorization, new AuditJsonSanitizer());
 		GoodsReceipts = new GoodsReceiptService(database.TransactionRunner, repositories.GoodsReceipts, repositories.PurchaseOrders, repositories.Inventories, repositories.StockMovements, repositories.ReasonCodes, repositories.Audit, audit, movementReversals, ItemTraceability, InventoryAccounting);

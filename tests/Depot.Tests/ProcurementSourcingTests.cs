@@ -3,6 +3,7 @@
 
 using Depot.Data;
 using Depot.Models;
+using Depot.Repositories;
 using Depot.Services;
 
 using Xunit;
@@ -66,6 +67,81 @@ public sealed class ProcurementSourcingTests
 		Assert.Equal(context.SupplierId, purchaseOrder.SupplierId);
 		Assert.Equal(5, Assert.Single(purchaseOrder.Lines).Quantity);
 		Assert.Equal(11m, purchaseOrder.Lines[0].UnitPrice);
+	}
+
+	[Fact]
+	public async Task AwardedQuoteMustMatchActivePurchaseOrderPriceCurrency()
+	{
+		await using var context = await ProcurementTestContext.CreateSqliteAsync();
+		await ConfigureInventoryAccountingAsync(context, isActive: true);
+
+		var (foreignRfq, foreignQuote) = await AwardQuoteAsync(context, "USD");
+		var stockLocations = await context.ScalarAsync(
+			"SELECT COUNT(*) FROM Inventories WHERE ItemId=$ItemId;",
+			new DatabaseParameter("$ItemId", context.ItemId));
+
+		var error = await Assert.ThrowsAsync<InvalidOperationException>(
+			() => context.Sourcing.ConvertSelectedQuoteToPurchaseOrderAsync(foreignRfq.Id));
+
+		Assert.Contains("USD", error.Message);
+		Assert.Contains("EUR", error.Message);
+		Assert.Equal(0, await context.ScalarAsync("SELECT COUNT(*) FROM PurchaseOrders WHERE SupplierId=$SupplierId;",
+			new DatabaseParameter("$SupplierId", context.SupplierId)));
+		Assert.Equal(0, await context.ScalarAsync("SELECT COUNT(*) FROM PurchaseOrderLines WHERE ItemId=$ItemId;",
+			new DatabaseParameter("$ItemId", context.ItemId)));
+		Assert.Equal(0, await context.ScalarAsync("SELECT COUNT(*) FROM ProcurementSourcingEvidence WHERE RequestForQuotationId=$RfqId;",
+			new DatabaseParameter("$RfqId", foreignRfq.Id)));
+		Assert.Equal(stockLocations, await context.ScalarAsync("SELECT COUNT(*) FROM Inventories WHERE ItemId=$ItemId;",
+			new DatabaseParameter("$ItemId", context.ItemId)));
+		Assert.Equal(0, await context.ScalarAsync("SELECT COUNT(*) FROM StockMovements WHERE InventoryId=$InventoryId;",
+			new DatabaseParameter("$InventoryId", context.InventoryId)));
+		Assert.Equal(0, await context.ScalarAsync("SELECT COALESCE(SUM(Quantity), 0) FROM StockMovements WHERE InventoryId=$InventoryId;",
+			new DatabaseParameter("$InventoryId", context.InventoryId)));
+
+		var stillAwarded = Assert.IsType<RequestForQuotation>(await context.Sourcing.GetRfqAsync(foreignRfq.Id));
+		Assert.Equal(RequestForQuotationStatus.Awarded, stillAwarded.Status);
+		Assert.Equal(foreignQuote.Id, stillAwarded.SelectedQuoteResponseId);
+		Assert.Equal(foreignRfq.Version, stillAwarded.Version);
+		Assert.Null(stillAwarded.ConvertedPurchaseOrderId);
+		var requisition = Assert.IsType<PurchaseRequisition>(
+			await context.Sourcing.GetRequisitionAsync(foreignRfq.PurchaseRequisitionId));
+		Assert.Equal(PurchaseRequisitionStatus.Approved, requisition.Status);
+
+		var (matchingRfq, matchingQuote) = await AwardQuoteAsync(context, "EUR");
+		var orderId = await context.Sourcing.ConvertSelectedQuoteToPurchaseOrderAsync(matchingRfq.Id);
+		Assert.Equal(orderId, await context.Sourcing.ConvertSelectedQuoteToPurchaseOrderAsync(matchingRfq.Id));
+		Assert.Equal(1, await context.ScalarAsync("SELECT COUNT(*) FROM PurchaseOrders WHERE SupplierId=$SupplierId;",
+			new DatabaseParameter("$SupplierId", context.SupplierId)));
+		var order = Assert.IsType<PurchaseOrder>(await context.Orders.GetByIdAsync(orderId));
+		Assert.Equal(PurchaseOrderStatus.Draft, order.Status);
+		var orderLine = Assert.Single(order.Lines);
+		Assert.Equal(100m, orderLine.UnitPrice);
+		Assert.Equal(Assert.Single(matchingQuote.Lines).Quantity, orderLine.Quantity);
+		var evidence = Assert.IsType<ProcurementSourcingEvidence>(await context.Sourcing.GetEvidenceByPurchaseOrderAsync(orderId));
+		Assert.Equal(matchingRfq.PurchaseRequisitionId, evidence.PurchaseRequisitionId);
+		Assert.Equal(matchingRfq.Id, evidence.RequestForQuotationId);
+		Assert.Equal(matchingQuote.Id, evidence.SupplierQuoteResponseId);
+		var source = Assert.Single(await context.Sourcing.CompareAsync(matchingRfq.Id));
+		Assert.Equal("EUR", source.Currency);
+		Assert.Equal(100m, source.UnitPrice);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public async Task QuoteConversionWithoutActiveInventoryAccountingDoesNotAssumeCurrency(bool configureInactive)
+	{
+		await using var context = await ProcurementTestContext.CreateSqliteAsync();
+		Assert.Null(await new FinanceInventoryAccountingRepository(context.Data).GetConfigurationAsync());
+		if (configureInactive) await ConfigureInventoryAccountingAsync(context, isActive: false);
+		var (rfq, quote) = await AwardQuoteAsync(context, "USD");
+
+		var orderId = await context.Sourcing.ConvertSelectedQuoteToPurchaseOrderAsync(rfq.Id);
+
+		var order = Assert.IsType<PurchaseOrder>(await context.Orders.GetByIdAsync(orderId));
+		Assert.Equal(100m, Assert.Single(order.Lines).UnitPrice);
+		var evidence = Assert.IsType<ProcurementSourcingEvidence>(await context.Sourcing.GetEvidenceByPurchaseOrderAsync(orderId));
+		Assert.Equal(quote.Id, evidence.SupplierQuoteResponseId);
 	}
 
 	[Fact]
@@ -204,6 +280,33 @@ public sealed class ProcurementSourcingTests
 			}
 		]
 	};
+
+	private static Task<long> ConfigureInventoryAccountingAsync(ProcurementTestContext context, bool isActive)
+	{
+		var accounting = new FinanceInventoryAccountingRepository(context.Data);
+		return new DatabaseTransactionRunner(context.Data).ExecuteAsync(
+			(transaction, token) => accounting.CreateConfigurationAsync(transaction, new FinanceInventoryAccountingConfiguration
+			{
+				LegalEntityId = Guid.NewGuid(),
+				FiscalCalendarId = Guid.NewGuid(),
+				PurchaseOrderPriceCurrency = new CurrencyCode("EUR"),
+				GoodsReceiptPostingProfileId = 1,
+				SalesIssuePostingProfileId = 2,
+				IsActive = isActive
+			}, token));
+	}
+
+	private static async Task<(RequestForQuotation Rfq, SupplierQuoteResponse Quote)> AwardQuoteAsync(
+		ProcurementTestContext context, string currency)
+	{
+		var rfq = await CreateApprovedRfqAsync(context);
+		var details = Assert.IsType<RequestForQuotation>(await context.Sourcing.GetRfqAsync(rfq.Id));
+		var quote = Quote(rfq.Id, Assert.Single(details.Lines), context.SupplierId, 100m, $"TEST-{currency}");
+		quote.Currency = currency;
+		quote = await context.Sourcing.CaptureQuoteResponseAsync(quote);
+		var awarded = await context.Sourcing.SelectQuoteAsync(rfq.Id, details.Version, quote.Id);
+		return (awarded, quote);
+	}
 
 	private static async Task<RequestForQuotation> CreateApprovedRfqAsync(ProcurementTestContext context)
 	{

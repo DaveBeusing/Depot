@@ -41,6 +41,8 @@ Conversion requires `SupplierSourcing.Convert`, an awarded eligible RFQ and an e
 
 The Purchase Order is created as a draft through `PurchaseOrderService`. `ProcurementSourcingEvidence` preserves the immutable source relationship from Purchase Order to Purchase Requisition, RFQ and selected Supplier Quote Response.
 
+When Finance Inventory Accounting is active, the selected quote must use the configured purchase-order price currency. A mismatch stops conversion before creating the draft or linking sourcing evidence. A matching quote's unit price is copied directly into the draft.
+
 ## Attachments, Audit and work projection
 
 Business Attachments support Purchase Requisition, RFQ and Supplier Quote Response evidence. Awarded quote evidence is protected from destructive replacement.
