@@ -74,6 +74,7 @@ internal sealed class ProcurementTestContext : IAsyncDisposable
 		IDatabaseInitializer initializer)
 	{
 		initializer.Initialize();
+		FinanceInventoryAccountingSchemaMigration.Migrate(connectionFactory);
 		ProcurementSourcingSchemaMigration.Migrate(connectionFactory);
 		InventoryReplenishmentSchemaMigration.Migrate(connectionFactory);
 		return await CreateAsync(connectionFactory, null, true);
@@ -280,7 +281,8 @@ internal sealed class ProcurementTestContext : IAsyncDisposable
 			audit,
 			authorization,
 			approvalPolicies,
-			context._orders);
+			context._orders,
+			new FinanceInventoryAccountingRepository(context.Data));
 		var attachmentContentStore = new DatabaseBusinessAttachmentContentStore(context.Data);
 		context._businessAttachments = new BusinessAttachmentService(
 			new BusinessAttachmentRepository(context.Data, attachmentContentStore),

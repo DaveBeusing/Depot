@@ -20,6 +20,7 @@ public sealed class ProcurementSourcingService
 	private readonly IAuthorizationService _authorization;
 	private readonly ApprovalPolicyService _approvalPolicies;
 	private readonly PurchaseOrderService _purchaseOrders;
+	private readonly FinanceInventoryAccountingRepository _inventoryAccounting;
 
 	public ProcurementSourcingService(
 		IDatabaseTransactionRunner transactions,
@@ -30,7 +31,8 @@ public sealed class ProcurementSourcingService
 		AuditService audit,
 		IAuthorizationService authorization,
 		ApprovalPolicyService approvalPolicies,
-		PurchaseOrderService purchaseOrders)
+		PurchaseOrderService purchaseOrders,
+		FinanceInventoryAccountingRepository inventoryAccounting)
 	{
 		_transactions = transactions;
 		_sourcing = sourcing;
@@ -41,6 +43,7 @@ public sealed class ProcurementSourcingService
 		_authorization = authorization;
 		_approvalPolicies = approvalPolicies;
 		_purchaseOrders = purchaseOrders;
+		_inventoryAccounting = inventoryAccounting;
 	}
 
 	public bool CanViewRequisitions => _authorization.HasPermission(ApplicationPermission.PurchaseRequisitionsView);
@@ -332,6 +335,14 @@ public sealed class ProcurementSourcingService
 			var quote = await _sourcing.GetQuoteResponseAsync(transaction, rfq.SelectedQuoteResponseId.Value, token) ?? throw new InvalidOperationException("Selected supplier quote was not found.");
 			if (quote.Status != SupplierQuoteResponseStatus.Active || quote.ValidUntil is not null && quote.ValidUntil.Value.Date < DateTime.UtcNow.Date)
 				throw new InvalidOperationException("The selected supplier quote is no longer eligible.");
+
+			var accounting = await _inventoryAccounting.GetConfigurationAsync(transaction, token);
+			if (accounting is { IsActive: true }
+				&& !string.Equals(quote.Currency, accounting.PurchaseOrderPriceCurrency.Value, StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException(
+					$"The selected supplier quote currency ({quote.Currency}) does not match the configured purchase-order price currency ({accounting.PurchaseOrderPriceCurrency}).");
+			}
 
 			var order = new PurchaseOrder
 			{
